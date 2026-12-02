@@ -20,7 +20,7 @@
 ---       binary      = "/opt/homebrew/bin/rebuildap",  -- default: auto-detected
 ---       pathEntries = {os.getenv("HOME") .. "/tools"}, -- prepended to PATH
 ---       logFile     = false,                           -- disable the run log
----       notify      = false,                           -- alerts only, no notifications
+---       notify      = false,                           -- result as an alert, not a notification
 ---     })
 
 local M = {}
@@ -54,17 +54,34 @@ local REFOCUS_DELAY = 0.3
 local NOTIFY_WITHDRAW_AFTER = 20
 local CHOOSER_ROWS = 8
 
--- A failed run also gets an on-screen alert, not just a notification. hs.alert is
--- drawn by Hammerspoon itself, so it survives macOS suppressing notifications - which
--- happens for every app whenever the system considers the display shared, and did so
--- unnoticed for hours on 2026-07-29 (see ~/.claude/macos-notifications.md). Without
--- it, a failed run and a successful one look identical: both show only the start
--- alert. A plain success stays notification-only; an alert per success would be
--- noise. A success that wrote to stderr gets one too: rebuildap uses stderr for
--- "I decided something you should know" (e.g. which of several beats tracks
--- quantize chose) and for "nothing done, here is why" - neither should pass unseen.
-local FAILURE_ALERT_SECONDS = 6
+-- The result is reported by notification only; the one on-screen alert is for a
+-- failed run. hs.alert is drawn by Hammerspoon itself, so it survives macOS
+-- suppressing notifications - which happens for every app whenever the system
+-- considers the display shared and "Allow notifications when mirroring or sharing
+-- the display" is off (unnoticed for hours on 2026-07-29; see
+-- ~/.claudemeta/libraries/macos-notifications.md). A success is not detected as
+-- suppressed: hs.notify:presented() reads false whether or not the banner was shown.
+--
+-- The notification's subtitle carries the line that matters, because macOS cuts the
+-- body off after a few lines: on failure the first output line, on success the first
+-- stderr line. rebuildap uses stderr for "I decided something you should know" (e.g.
+-- which of several beats tracks quantize chose) and for "nothing done, here is why".
+local FAILURE_ALERT_SECONDS = 3
 local FAILURE_ALERT_MAX_CHARS = 120
+
+-- Clicking the notification shows the run's full output in Quick Look, since the
+-- banner cuts it off. The file is overwritten by each click. qlmanage opens its
+-- window behind the frontmost app, so it is raised once it exists; 0.7s worked on
+-- macOS 26 (2026-12-02), not measured as a minimum.
+local QUICKLOOK_BINARY = "/usr/bin/qlmanage"
+local RESULT_FILE = (os.getenv("TMPDIR") or "/tmp/") .. "rebuildap-result.txt"
+local QUICKLOOK_RAISE_DELAY = 0.7
+local QUICKLOOK_FOOTER = "\n\n\n(Close this window with Esc or Space.)\n"
+
+-- Closing a notification with its "x" fires no callback, but it does drop out of
+-- hs.notify.deliveredNotifications() (measured 2026-12-02). While the failure alert
+-- is up, that list is polled so dismissing the notification dismisses the alert too.
+local DISMISS_POLL_SECONDS = 0.2
 
 M.binary = nil
 M.pathEntries = nil
@@ -123,12 +140,62 @@ local function firstLine(text)
   return "(no output)"
 end
 
-local function report(title, text)
+-- Referenced here so neither is collected before the raise fires.
+local quickLookTask, quickLookTimer = nil, nil
+local dismissWatch = nil
+
+--- Close alert `alertId` once notification `note` is dismissed, for as long as the
+--- alert lasts. Only after `note` has been seen listed: right after :send() it may
+--- not be yet, and that absence must not read as a dismissal.
+local function closeAlertWithNotification(alertId, note)
+  if dismissWatch then dismissWatch:stop() end
+  local seen = false
+  local deadline = hs.timer.secondsSinceEpoch() + FAILURE_ALERT_SECONDS
+  dismissWatch = hs.timer.doEvery(DISMISS_POLL_SECONDS, function()
+    local listed = hs.fnutils.contains(hs.notify.deliveredNotifications(), note)
+    if listed then seen = true end
+    if (seen and not listed) or hs.timer.secondsSinceEpoch() > deadline then
+      if seen and not listed then hs.alert.closeSpecific(alertId) end
+      dismissWatch:stop()
+      dismissWatch = nil
+    end
+  end)
+end
+
+--- Show `title` and `text` in a Quick Look window in front of everything.
+local function showFullText(title, text)
+  local fh = io.open(RESULT_FILE, "w")
+  if not fh then
+    hs.alert.show("rebuildap: cannot write " .. RESULT_FILE)
+    return
+  end
+  fh:write(title .. "\n\n" .. text .. "\n" .. QUICKLOOK_FOOTER)
+  fh:close()
+  quickLookTask = hs.task.new(QUICKLOOK_BINARY, nil, {"-p", RESULT_FILE})
+  quickLookTask:start()
+  local pid = quickLookTask:pid()
+  quickLookTimer = hs.timer.doAfter(QUICKLOOK_RAISE_DELAY, function()
+    local app = hs.application.applicationForPID(pid)
+    if app then app:activate(true) end
+  end)
+end
+
+--- Notify (or, with notify = false, alert) and log. `subtitle` is the key line,
+--- nil when there is none beyond the body. `alertId` is an alert already showing
+--- for this run; clicking or dismissing the notification closes it.
+local function report(title, text, subtitle, alertId)
   text = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if text == "" then text = "(no output)" end
   if M.notify then
-    hs.notify.new({title = title, informativeText = text,
+    local note = hs.notify.new(function()
+                    if alertId then hs.alert.closeSpecific(alertId) end
+                    showFullText(title, text)
+                  end,
+                  {title = title, subTitle = subtitle, informativeText = text,
                    withdrawAfter = NOTIFY_WITHDRAW_AFTER}):send()
+    if alertId then closeAlertWithNotification(alertId, note) end
+  else
+    hs.alert.show(title .. "\n" .. (subtitle or firstLine(text)), FAILURE_ALERT_SECONDS)
   end
   print("[rebuildap] " .. title .. "\n" .. text)
   if M.logFile then
@@ -162,19 +229,20 @@ function M.exec(args)
     return false
   end
   local label = table.concat(args, " ")
-  hs.alert.show("rebuildap " .. label .. " ...")
   local task = hs.task.new(binary, function(rc, stdout, stderr)
     local body = (stdout or "") .. (stderr or "")
     if rc == 0 then
       local title = "rebuildap " .. label .. " - ok"
-      report(title, body)
-      if (stderr or ""):match("%S") then
-        hs.alert.show(title .. "\n" .. firstLine(stderr), FAILURE_ALERT_SECONDS)
-      end
+      local keyLine = nil
+      if (stderr or ""):match("%S") then keyLine = firstLine(stderr) end
+      report(title, body, keyLine)
     else
       local title = "rebuildap " .. label .. " - failed (exit " .. tostring(rc) .. ")"
-      report(title, body)
-      hs.alert.show(title .. "\n" .. firstLine(body), FAILURE_ALERT_SECONDS)
+      local alertId = nil
+      if M.notify then  -- with notify = false, report() alerts instead
+        alertId = hs.alert.show(title .. "\n" .. firstLine(body), FAILURE_ALERT_SECONDS)
+      end
+      report(title, body, firstLine(body), alertId)
     end
   end, args)
   task:setEnvironment(environment())

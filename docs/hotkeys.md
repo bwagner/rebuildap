@@ -64,7 +64,7 @@ require("rebuildap").setup({
   binary      = "/opt/homebrew/bin/rebuildap",   -- default: auto-detected
   pathEntries = {os.getenv("HOME") .. "/tools"}, -- prepended to PATH
   logFile     = false,                           -- default: ~/.hammerspoon/rebuildap.log
-  notify      = false,                           -- alerts only, no notifications
+  notify      = false,                           -- result as an alert, not a notification
 }):bindHotkeys({ ... })
 ```
 
@@ -147,8 +147,8 @@ loaded before it started recording its bindings asks you to reload the config. I
 never launches Hammerspoon or loads the module itself.
 
 Then try one: open a project, select one label track and drag out a time region,
-then press the shortcut. You should see a brief on-screen alert as it starts, then a
-notification with the result. Either way it is appended to `~/.hammerspoon/rebuildap.log`:
+then press the shortcut. A notification shows the result, and it is appended to
+`~/.hammerspoon/rebuildap.log`:
 
 ```
 2026-07-28 23:47:47  rebuildap quantize - ok
@@ -159,29 +159,36 @@ Label track 'chords' was already quantized to 'beats'; updated its file:
 Nothing visible happens *in Audacity* when the command is a no-op, so check the
 log rather than the window.
 
-**The log is authoritative, not the notification.** macOS silences notifications from
-*every* app whenever it considers the display shared - measured 2026-07-29, where they
-were delivered to Notification Center but never shown, for hours, unnoticed. If results
-never appear, that is a system setting (*Allow notifications when mirroring or sharing
-the display*), not a rebuildap fault.
-
-A **failure** therefore also gets its own on-screen alert, naming the exit code and the
-first line of output, which `hs.alert` draws directly and so survives that suppression:
-
-```
-rebuildap quantize - failed (exit 1)
-Select exactly one label track; 2 are selected (parts, chords).
-```
-
-A plain success stays notification-and-log only - an alert per successful run would be
-noise. A success that **wrote to stderr** does get an alert, showing the first stderr
-line: rebuildap puts decisions made on your behalf there, and explanations of why it
-did nothing. The case you will meet most is `quantize` in a project with several beats
+The notification's **subtitle** carries the line that matters, since macOS cuts the
+body off after a few lines. On a success it is the first line rebuildap wrote to
+stderr, where it puts decisions made on your behalf and explanations of why it did
+nothing. The case you will meet most is `quantize` in a project with several beats
 tracks, where it uses the nearest one below the selected track and says so:
 
 ```
 rebuildap quantize - ok
 Using beats track 'beats', the nearest below 'chords' (passed over: beats_half).
+```
+
+**Click the notification** to read the full output: it opens in a Quick Look window
+(close it with Esc or Space).
+
+**The log is authoritative, not the notification.** macOS silences notifications from
+*every* app whenever it considers the display shared - a screen recording is enough -
+unless System Settings > Notifications > *Show Notifications: When mirroring or
+sharing the display* is set to **Allow Notifications**. With it off, they are delivered
+to Notification Center but never shown (measured 2026-07-29, for hours, unnoticed). A
+Focus or Do Not Disturb mode hides them too. Hammerspoon cannot tell whether a
+notification was shown: `hs.notify:presented()` reads false either way (measured
+2026-12-02).
+
+A **failure** therefore also gets its own on-screen alert, naming the exit code and the
+first line of output, which `hs.alert` draws directly and so survives that suppression.
+It stays for 3 seconds; clicking the notification, or closing it with its "x", closes it early:
+
+```
+rebuildap quantize - failed (exit 1)
+Select exactly one label track; 2 are selected (parts, chords).
 ```
 
 A hotkey cannot name a beats track, so arranging them is how you choose: keep beats
