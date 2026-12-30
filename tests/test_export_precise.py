@@ -27,11 +27,12 @@ def _world(monkeypatch, labels, precise=True):
     """GetInfo reports TRACKS; the label read returns ``labels`` (by name) and
     records the project file it was handed in the returned dict."""
     seen = {}
-    monkeypatch.setattr(
-        af.pa,
-        "do",
-        lambda cmd: json.dumps(TRACKS) + "\nBatchCommand finished: OK\n",
-    )
+
+    def do(cmd):
+        return json.dumps(TRACKS) + "\nBatchCommand finished: OK\n"
+
+    monkeypatch.setattr(af.pa, "do", do)
+    monkeypatch.setattr(af, "_query_with_connect_timeout", do)
 
     def read(source):
         seen["source"] = source

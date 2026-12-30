@@ -138,6 +138,22 @@ Each now reports what is actually wrong:
 `tests/test_audacity_present.py` covers all four by faking the environment, so no
 running Audacity is required.
 
+### Audacity never connects to the pipe
+
+On 2026-12-30 `transpose` hung without a word from the hotkey: rebuildap was blocked
+opening the to-pipe for writing, Audacity was blocked opening it for reading, no dialog
+was up, and the two never met. The cause is unknown; saving, quitting and reopening
+Audacity fixed it. `get_tracks`, the first thing `quantize`, `transpose` and a bare
+`export` ask Audacity, now gives up after 5 s and says so.
+
+Only the wait to *connect* is limited. Once a command is sent its reply is waited for
+without limit, because Audacity dies of SIGPIPE when it answers a client that has gone.
+Giving up before anything is sent carries no such risk.
+
+Missing FIFOs are not proof of a disabled module either: Audacity deletes and recreates
+both after every client, so a request right behind another can find none, or the old
+ones. Both cases are retried within the 5 s.
+
 ## Projects saved by an older Audacity
 
 Opening an `.aup3` written by an older Audacity raises a modal **"Project update

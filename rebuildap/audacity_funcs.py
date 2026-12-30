@@ -49,6 +49,114 @@ def _pa_do_timed(command: str, timeout: float) -> str:
     return result["resp"]
 
 
+# How long Audacity may take to open its ends of the scripting FIFOs. Connecting does
+# not depend on how busy Audacity is: a separate thread of it waits for clients.
+PIPE_CONNECT_TIMEOUT = 5.0
+# One attempt may get stuck on FIFOs Audacity has just deleted; the next looks them up
+# again. The retry pause only has to outlast Audacity recreating them.
+_CONNECT_ATTEMPT_SECONDS = 0.5
+_CONNECT_RETRY_INTERVAL = 0.01
+_FAILED_MARKER = "BatchCommand finished: Failed!"
+
+
+class _PipeAttempt:
+    """One try at sending ``command`` and reading its reply, in a daemon thread.
+
+    ``settled`` is set once both FIFOs are connected, or the attempt has failed.
+    """
+
+    def __init__(self, command: str, to_path: str, from_path: str):
+        self._command = command
+        self._paths = to_path, from_path
+        self._lock = threading.Lock()  # decides between "send" and "give up"
+        self._abandoned = False
+        self.settled = threading.Event()
+        self.response: Optional[str] = None
+        self.error: Optional[Exception] = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def abandon(self) -> bool:
+        """Give up unless already settled. True means nothing was or will be sent."""
+        with self._lock:
+            self._abandoned = not self.settled.is_set()
+            return self._abandoned
+
+    def _run(self):
+        try:
+            self._round_trip()
+        except Exception as e:  # noqa: BLE001 - examined by the calling thread
+            self.error = e
+        finally:
+            self.settled.set()
+
+    def _round_trip(self):
+        to_path, from_path = self._paths
+        # Audacity's order: to-pipe first, else the two sides deadlock. Non-blocking,
+        # so a FIFO nobody reads fails with ENXIO instead of waiting forever.
+        to_fd = os.open(to_path, os.O_WRONLY | os.O_NONBLOCK)
+        os.set_blocking(to_fd, True)
+        with os.fdopen(to_fd, "w") as to_audacity:
+            # Blocking: it returns only once Audacity has opened its end as well.
+            with open(from_path, encoding="utf-8") as from_audacity:
+                with self._lock:
+                    if self._abandoned:
+                        return
+                    self.settled.set()
+                to_audacity.write(f"{self._command}\n")
+                to_audacity.flush()
+                response = ""
+                for line in from_audacity:
+                    if line == "\n" and response:
+                        self.response = response
+                        return
+                    response += line
+
+
+def _query_with_connect_timeout(command: str) -> str:
+    """Send a read-only ``command``, limiting only the wait to *connect*.
+
+    ``pa.do`` blocks forever when Audacity never opens its ends of the FIFOs. On
+    2026-12-30 that left ``transpose`` hanging from the hotkey with nothing shown.
+
+    Audacity deletes and recreates both FIFOs after every client, so right after a
+    previous command they may be missing, or be the old ones that nobody reads any
+    more. Both are normal and retried until ``PIPE_CONNECT_TIMEOUT``. So is a session
+    that ends without a reply, which is why ``command`` must be read-only.
+
+    Raises ``TimeoutError`` if Audacity does not connect in time; the command has then
+    not been sent and never will be. The reply is waited for without limit, on
+    purpose: Audacity dies of SIGPIPE when it answers a client that has given up, so
+    exiting is safe only before sending.
+    """
+    from . import audacity_present as ap  # deferred: audacity_present imports us
+
+    deadline = time.monotonic() + PIPE_CONNECT_TIMEOUT
+    while True:
+        attempt = _PipeAttempt(command, ap._SCRIPT_PIPE_TO, ap._SCRIPT_PIPE_FROM)
+        attempt.settled.wait(_CONNECT_ATTEMPT_SECONDS)
+        if attempt.abandon():
+            failure = None
+        else:
+            attempt.thread.join()
+            if attempt.response is not None:
+                if _FAILED_MARKER in attempt.response:
+                    raise pa.PyAudacityException(attempt.response)
+                return attempt.response
+            failure = attempt.error
+            if failure is not None and not isinstance(failure, OSError):
+                raise failure
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(_CONNECT_RETRY_INTERVAL)
+    if isinstance(failure, FileNotFoundError):
+        raise ap.ScriptPipeUnavailableError(ap.MOD_SCRIPT_PIPE_HINT)
+    raise TimeoutError(
+        "Audacity did not connect to its scripting pipe. "
+        "Save, quit and reopen Audacity, then retry."
+    )
+
+
 def _drain_read_pipe() -> bytes:
     """Non-blocking read-and-discard of any bytes pending in the from-Audacity FIFO.
 
@@ -182,9 +290,6 @@ class SelectionReadError(RuntimeError):
     result (e.g. it does not exist on this Audacity version).
     """
 
-
-# when mod-script-pipe worked out fine:
-RESPONSE_OK = "\nBatchCommand finshed: OK\n"
 
 KIND_AUDIO = "wave"
 KIND_LABEL = "label"
@@ -363,7 +468,11 @@ def get_tracks() -> List[Dict]:
     Returns a list of dicts representing track meta info.
     Tested
     """
-    return json.loads(pa.get_info(GET_INFO_TRACKS, GET_INFO_JSON)[: -len(RESPONSE_OK)])
+    return _parse_tracks_response(
+        _query_with_connect_timeout(
+            f'GetInfo: Type="{GET_INFO_TRACKS}" Format="{GET_INFO_JSON}"'
+        )
+    )
 
 
 def get_track_count() -> int:

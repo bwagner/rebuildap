@@ -179,6 +179,8 @@ shortcut reports it as failed, not "ok". They refuse when:
   be told from the open files, so neither is written to.
 - **The project's directory is unknown** - nothing of that name open, and it is not in
   Open Recent - or **ambiguous**: several directories with that name in Open Recent.
+- **Audacity does not connect to its scripting pipe** within 5 seconds. Save, quit and
+  reopen Audacity.
 - **The selection cannot be read.** The message points at `-f`, which skips the read.
 
 A bare `rebuildap export` differs on the first point: with nothing to export it says so

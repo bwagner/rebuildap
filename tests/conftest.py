@@ -16,6 +16,9 @@ body runs after this fixture, so its own patches win.
 The blocked names are the places where this package actually reaches out:
 
 - ``pa.do``                  — every scripting-pipe command
+- ``_query_with_connect_timeout`` - ``get_tracks``' own round-trip on the FIFOs,
+                               bypassing pa.do. Tests that point the FIFO paths at
+                               tmp_path get it back via ``real_connecting_query``.
 - ``start_audacity``         - ``subprocess.run(["open", "-a", "Audacity"])``
 - ``_probe_tracks_with_timeout`` — talks to the FIFOs directly, bypassing pa.do
 - ``subprocess.run``         - every AppleScript / GUI keystroke goes through
@@ -64,6 +67,7 @@ from rebuildap import audacity_present as ap
 
 AUDACITY_MARKER = "audacity"
 _REAL_SUBPROCESS_RUN = subprocess.run
+_REAL_CONNECTING_QUERY = af._query_with_connect_timeout
 
 
 @contextmanager
@@ -116,6 +120,9 @@ def no_live_audacity(request, monkeypatch):
         return  # this test is *supposed* to drive Audacity
 
     monkeypatch.setattr(af.pa, "do", _forbidden("pa.do"), raising=False)
+    monkeypatch.setattr(
+        af, "_query_with_connect_timeout", _forbidden("_query_with_connect_timeout")
+    )
     monkeypatch.setattr(ap, "start_audacity", _forbidden("start_audacity"))
     monkeypatch.setattr(
         ap, "_probe_tracks_with_timeout", _forbidden("_probe_tracks_with_timeout")
@@ -134,3 +141,12 @@ def no_live_audacity(request, monkeypatch):
     # A watcher thread cannot be *blocked* usefully - it would raise where only
     # an unnamed thread warning surfaces - so it is stubbed idle instead.
     monkeypatch.setattr(af, "_dismissing_no_region_dialog", _idle_watcher)
+
+
+@pytest.fixture
+def real_connecting_query(no_live_audacity, monkeypatch):
+    """Undo the block on ``_query_with_connect_timeout``.
+
+    Only for tests that also point ``ap._SCRIPT_PIPE_TO``/``_FROM`` at tmp_path.
+    """
+    monkeypatch.setattr(af, "_query_with_connect_timeout", _REAL_CONNECTING_QUERY)
