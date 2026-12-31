@@ -170,6 +170,9 @@ rebuildap quantize - ok
 Using beats track 'beats', the nearest below 'chords' (passed over: beats_half).
 ```
 
+With Hammerspoon's notification style set to *Alerts* (persistent), the notification
+stays until you click it or close it with its "x"; the module never withdraws it.
+
 **Click the notification** to read the full output: it opens in a Quick Look window
 (close it with Esc or Space).
 

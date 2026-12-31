@@ -51,7 +51,12 @@ local BINARY_CANDIDATES = {
 -- Audacity refocus delay after the chooser closes, before rebuildap runs. The
 -- chooser takes keyboard focus, and the pipe acts on the frontmost project window.
 local REFOCUS_DELAY = 0.3
-local NOTIFY_WITHDRAW_AFTER = 20
+
+-- 0 = never: the notification stays until it is clicked or closed. A timed withdrawal
+-- that fires while macOS shows the notification expanded leaves a dead banner on screen
+-- that its "x" cannot close (2026-12-30; see ~/.claudemeta/libraries/hammerspoon.md).
+local NOTIFY_WITHDRAW_AFTER = 0
+
 local CHOOSER_ROWS = 8
 
 -- The result is reported by notification only; the one on-screen alert is for a
